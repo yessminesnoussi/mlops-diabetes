@@ -11,6 +11,9 @@ PROJECT_DIR = Path(__file__).resolve().parent
 PYTHON_BIN = sys.executable
 MAIN_PY = "main.py"
 REQUIREMENTS = "requirements.txt"
+REPO_URL = "https://github.com/yessminesnoussi/mlops-diabetes.git"
+CLONE_DIR = "mlops-diabetes"
+API_HOST = "0.0.0.0"  # nosec B104
 # Fichiers scannés par les étapes de qualité et de sécurité (rien d'autre)
 CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
 TEST_FILES = ["test_model_pipeline.py"]
@@ -44,6 +47,15 @@ def _main(*args):
 
 
 # ----------------------------- TASKS ------------------------------------
+@task(name="fetch-project")
+def fetch_project():
+    """Récupère le projet depuis GitHub : pull s'il est déjà là, sinon clone."""
+    if (PROJECT_DIR / ".git").exists():
+        _run(["git", "pull", "--ff-only", "origin", "main"])
+    else:
+        _run(["git", "clone", REPO_URL, CLONE_DIR])
+
+
 @task(name="install-dependencies")
 def install_dependencies():
     _run(
@@ -107,7 +119,31 @@ def evaluate_model():
     _main("--step", "evaluate")
 
 
+@task(name="start-api")
+def start_api():
+    """Lance l'API FastAPI (reste actif jusqu'à Ctrl+C)."""
+    logger = get_run_logger()
+    logger.info("API sur http://127.0.0.1:8000/docs (Ctrl+C pour arrêter)")
+    subprocess.run(  # nosec B603
+        [
+            PYTHON_BIN,
+            "-m",
+            "uvicorn",
+            "app:app",
+            "--host",
+            API_HOST,
+            "--port",
+            "8000",
+        ],
+        cwd=PROJECT_DIR,
+        check=True,
+    )
+
+
 # ----------------------------- FLOWS ------------------------------------
+@flow(name="fetch", log_prints=True)
+def flow_fetch():
+    fetch_project()
 
 
 @flow(name="install", log_prints=True)
@@ -135,8 +171,15 @@ def flow_evaluate():
     evaluate_model()
 
 
+@flow(name="api", log_prints=True)
+def flow_api():
+    load_model()
+    start_api()
+
+
 @flow(name="all", log_prints=True)
 def flow_all():
+    fetch_project()
     install_dependencies()
     format_code()
     code_quality()
@@ -149,6 +192,8 @@ def flow_all():
 
 
 FLOWS = {
+    "api": flow_api,
+    "fetch": flow_fetch,
     "install": flow_install,
     "code": flow_code,
     "train": flow_train,

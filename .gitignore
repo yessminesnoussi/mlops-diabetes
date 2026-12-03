@@ -3,3 +3,6 @@ __pycache__/
 *.joblib
 models/
 .pytest_cache/
+uvicorn.log
+uvicorn2.log
+nohup.out

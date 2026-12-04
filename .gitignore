@@ -6,3 +6,9 @@ models/
 uvicorn.log
 uvicorn2.log
 nohup.out
+mlflow.db
+mlruns/
+mlartifacts/
+mlflow_run_id.txt
+mlflow_ui.log
+prefect_server.log

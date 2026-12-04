@@ -55,15 +55,15 @@ def main():
     if args.step == "prepare":
         print(f"X_train : {X_train.shape} | X_test : {X_test.shape}")
     elif args.step == "train":
-        save_model(train_model(X_train, y_train), args.model)
+        save_model(train_model(X_train, y_train, track=True), args.model)
     elif args.step == "evaluate":
-        evaluate_model(load_model(args.model), X_test, y_test)
+        evaluate_model(load_model(args.model), X_test, y_test, track=True)
     elif args.step == "predict":
         model = load_model(args.model)
         print(predict_model(model, X_test, args.n))
     else:
-        model = train_model(X_train, y_train)
-        evaluate_model(model, X_test, y_test)
+        model = train_model(X_train, y_train, track=True)
+        evaluate_model(model, X_test, y_test, track=True)
         save_model(model, args.model)
 
 

@@ -14,6 +14,8 @@ REQUIREMENTS = "requirements.txt"
 REPO_URL = "https://github.com/yessminesnoussi/mlops-diabetes.git"
 CLONE_DIR = "mlops-diabetes"
 API_HOST = "0.0.0.0"  # nosec B104
+MLFLOW_DB = "sqlite:///mlflow.db"
+MLFLOW_PORT = "5000"
 # Fichiers scannés par les étapes de qualité et de sécurité (rien d'autre)
 CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
 TEST_FILES = ["test_model_pipeline.py"]
@@ -140,6 +142,29 @@ def start_api():
     )
 
 
+@task(name="start-mlflow-ui")
+def start_mlflow_ui():
+    """Lance l'interface MLflow (reste actif jusqu'à Ctrl+C)."""
+    logger = get_run_logger()
+    logger.info("MLflow sur http://127.0.0.1:5000 (Ctrl+C pour arrêter)")
+    subprocess.run(  # nosec B603
+        [
+            PYTHON_BIN,
+            "-m",
+            "mlflow",
+            "ui",
+            "--backend-store-uri",
+            MLFLOW_DB,
+            "--host",
+            API_HOST,
+            "--port",
+            MLFLOW_PORT,
+        ],
+        cwd=PROJECT_DIR,
+        check=True,
+    )
+
+
 # ----------------------------- FLOWS ------------------------------------
 @flow(name="fetch", log_prints=True)
 def flow_fetch():
@@ -177,6 +202,11 @@ def flow_api():
     start_api()
 
 
+@flow(name="mlflow", log_prints=True)
+def flow_mlflow():
+    start_mlflow_ui()
+
+
 @flow(name="all", log_prints=True)
 def flow_all():
     fetch_project()
@@ -192,6 +222,7 @@ def flow_all():
 
 
 FLOWS = {
+    "mlflow": flow_mlflow,
     "api": flow_api,
     "fetch": flow_fetch,
     "install": flow_install,

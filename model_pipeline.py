@@ -1,6 +1,12 @@
 """Fonctions modulaires du pipeline ML (réadmission de patients diabétiques)."""
 
+import os
+import tempfile
+from pathlib import Path
+
 import joblib
+import mlflow
+import mlflow.sklearn
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
@@ -139,6 +145,12 @@ TARGET = "readmitted"
 GROUP_COLUMN = "patient_nbr"
 EXCLUDED_COLUMNS = [GROUP_COLUMN, TARGET, "examide", "citoglipton"]
 
+# Configuration MLflow
+MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+MLFLOW_EXPERIMENT = "readmission-diabetes"
+MLFLOW_MODEL_NAME = "readmission-rf"
+RUN_ID_FILE = Path("mlflow_run_id.txt")
+
 
 def classify_icd9(code):
     """Retourne la catégorie simplifiée (0 à 19) d'un code diagnostic ICD-9."""
@@ -239,6 +251,12 @@ def prepare_data(csv_path, test_size=0.20, random_state=42):
     return X_train, X_test, y_train, y_test
 
 
+def setup_mlflow():
+    """Configure MLflow : base de suivi et expérience du projet."""
+    mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+    mlflow.set_experiment(MLFLOW_EXPERIMENT)
+
+
 def train_model(
     X_train,
     y_train,
@@ -246,8 +264,13 @@ def train_model(
     max_depth=15,
     min_samples_leaf=20,
     random_state=42,
+    track=False,
 ):
-    """Entraîne un RandomForest (classes équilibrées) et retourne le modèle."""
+    """Entraîne un RandomForest (classes équilibrées) et retourne le modèle.
+
+    Si track=True, l'entraînement est suivi avec MLflow : hyperparamètres
+    (log_param) et modèle (log_model, enregistré dans le Model Registry).
+    """
     model = RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=max_depth,
@@ -256,25 +279,66 @@ def train_model(
         random_state=random_state,
         n_jobs=-1,
     )
-    model.fit(X_train, y_train)
+    if not track:
+        model.fit(X_train, y_train)
+        return model
+
+    setup_mlflow()
+    with mlflow.start_run(run_name="random-forest") as run:
+        mlflow.log_param("n_estimators", n_estimators)
+        mlflow.log_param("max_depth", max_depth)
+        mlflow.log_param("min_samples_leaf", min_samples_leaf)
+        mlflow.log_param("class_weight", "balanced")
+        mlflow.log_param("random_state", random_state)
+        mlflow.log_param("n_features", X_train.shape[1])
+        mlflow.log_param("n_train_rows", len(X_train))
+        model.fit(X_train, y_train)
+        sample = X_train.head(5)
+        mlflow.sklearn.log_model(
+            model,
+            name="model",
+            signature=mlflow.models.infer_signature(sample, model.predict(sample)),
+            registered_model_name=MLFLOW_MODEL_NAME,
+            serialization_format=mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE,
+        )
+        # Mémorise le run pour y ajouter les métriques à l'évaluation
+        RUN_ID_FILE.write_text(run.info.run_id)
     return model
 
 
-def evaluate_model(model, X_test, y_test):
-    """Affiche accuracy et rapport de classification, retourne l'accuracy."""
+def evaluate_model(model, X_test, y_test, track=False):
+    """Affiche accuracy et rapport de classification, retourne l'accuracy.
+
+    Si track=True, les métriques sont enregistrées dans MLflow (log_metric)
+    dans le run créé à l'entraînement.
+    """
     y_pred = model.predict(X_test)
     acc = accuracy_score(y_test, y_pred)
+    report_args = {
+        "labels": [0, 1, 2],
+        "target_names": ["NO", ">30 jours", "<30 jours"],
+        "zero_division": 0,
+    }
+    report_text = classification_report(y_test, y_pred, **report_args)
     print("Accuracy :", round(acc, 4))
     print("\nRapport de classification :")
-    print(
-        classification_report(
-            y_test,
-            y_pred,
-            labels=[0, 1, 2],
-            target_names=["NO", ">30 jours", "<30 jours"],
-            zero_division=0,
-        )
-    )
+    print(report_text)
+
+    if track:
+        report = classification_report(y_test, y_pred, output_dict=True, **report_args)
+        setup_mlflow()
+        run_id = RUN_ID_FILE.read_text().strip() if RUN_ID_FILE.exists() else None
+        with mlflow.start_run(run_id=run_id, run_name=None if run_id else "evaluation"):
+            mlflow.log_metric("accuracy", acc)
+            mlflow.log_metric("f1_macro", report["macro avg"]["f1-score"])
+            for index, name in enumerate(["NO", ">30 jours", "<30 jours"]):
+                mlflow.log_metric(f"recall_class_{index}", report[name]["recall"])
+                mlflow.log_metric(f"precision_class_{index}", report[name]["precision"])
+            # Artefact : le rapport de classification complet
+            with tempfile.TemporaryDirectory() as tmp:
+                report_file = Path(tmp) / "classification_report.txt"
+                report_file.write_text(report_text)
+                mlflow.log_artifact(str(report_file))
     return acc
 
 
